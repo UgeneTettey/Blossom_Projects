@@ -1,4 +1,5 @@
-name: Build and Deploy Directory Portal
+
+name: Build and Deploy Blossom Academy Resource Portal
 
 on:
   push:
@@ -18,90 +19,1488 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate clickable directory index pages
+      - name: Generate Blossom Academy Resource Portal
         run: |
-          mkdir -p _site
-          python3 - << 'EOF'
-          import os, html, shutil
+          mkdir -p _site/assets
 
-          IGNORE = {'.git', '.github', '_site', '.gitignore', 'README.md'}
+          cat > _site/.nojekyll << 'EOF'
+          EOF
 
-          def build_index(rel_path):
-              src_dir = os.path.join('.', rel_path) if rel_path else '.'
-              out_dir = os.path.join('_site', rel_path) if rel_path else '_site'
-              os.makedirs(out_dir, exist_ok=True)
+          python3 - << 'PYTHON'
+          import os
+          import html
+          import json
+          import shutil
 
-              entries = sorted(os.listdir(src_dir))
-              dirs = [e for e in entries if e not in IGNORE and os.path.isdir(os.path.join(src_dir, e))]
-              files = [e for e in entries if e not in IGNORE and os.path.isfile(os.path.join(src_dir, e))]
+          from pathlib import Path
+          from urllib.parse import quote
+          from datetime import datetime, timezone
 
-              for f in files:
-                  shutil.copy2(os.path.join(src_dir, f), os.path.join(out_dir, f))
+          # --------------------------------------------------
+          # CONFIGURATION
+          # --------------------------------------------------
 
-              title = f"Blossom Projects — /{rel_path}" if rel_path else "Blossom Academy — Conference & Project Materials"
-              parent_link = '<li><a href="../">⬅️ Back to parent folder</a></li>' if rel_path else ''
+          SOURCE = Path(".")
+          OUTPUT = Path("_site")
 
-              dir_items = "\n".join(
-                  f'<li>📁 <a href="{html.escape(d)}/">{html.escape(d)}/</a></li>'
-                  for d in dirs
+          IGNORE = {
+              ".git",
+              ".github",
+              "_site",
+              ".gitignore",
+              "README.md",
+              ".DS_Store",
+              "Thumbs.db"
+          }
+
+          BRAND = "BLOSSOM ACADEMY"
+          PORTAL_NAME = "Resource Centre"
+
+          # --------------------------------------------------
+          # HELPERS
+          # --------------------------------------------------
+
+          def safe_name(value):
+              return html.escape(str(value), quote=True)
+
+          def url_path(value):
+              return quote(str(value), safe="/")
+
+          def format_size(size):
+              if size < 1024:
+                  return f"{size} B"
+              if size < 1024 ** 2:
+                  return f"{size / 1024:.1f} KB"
+              if size < 1024 ** 3:
+                  return f"{size / (1024 ** 2):.1f} MB"
+              return f"{size / (1024 ** 3):.2f} GB"
+
+          def get_file_icon(filename):
+              ext = Path(filename).suffix.lower()
+
+              icons = {
+                  ".pdf": ("PDF", "pdf"),
+                  ".doc": ("DOC", "word"),
+                  ".docx": ("DOC", "word"),
+                  ".xls": ("XLS", "excel"),
+                  ".xlsx": ("XLS", "excel"),
+                  ".csv": ("CSV", "excel"),
+                  ".ppt": ("PPT", "powerpoint"),
+                  ".pptx": ("PPT", "powerpoint"),
+                  ".py": ("PY", "code"),
+                  ".ipynb": ("NB", "code"),
+                  ".html": ("HTML", "code"),
+                  ".js": ("JS", "code"),
+                  ".json": ("JSON", "code"),
+                  ".txt": ("TXT", "text"),
+                  ".md": ("MD", "text"),
+                  ".png": ("IMG", "image"),
+                  ".jpg": ("IMG", "image"),
+                  ".jpeg": ("IMG", "image"),
+                  ".gif": ("IMG", "image"),
+                  ".svg": ("IMG", "image"),
+                  ".webp": ("IMG", "image"),
+                  ".zip": ("ZIP", "archive"),
+                  ".rar": ("RAR", "archive"),
+                  ".mp4": ("VID", "media"),
+                  ".mp3": ("AUD", "media")
+              }
+
+              return icons.get(ext, ("FILE", "default"))
+
+          def should_ignore(path):
+              return (
+                  path.name in IGNORE
+                  or path.is_symlink()
               )
-              file_items = "\n".join(
-                  f'<li>📄 <a href="{html.escape(f)}" download>{html.escape(f)}</a></li>'
-                  for f in files
-              )
 
-              page = f"""<!DOCTYPE html>
+          # --------------------------------------------------
+          # GLOBAL FILE AND FOLDER INDEX
+          # --------------------------------------------------
+
+          search_index = []
+          all_files = []
+
+          def scan_directory(rel_path=""):
+              current = SOURCE / rel_path if rel_path else SOURCE
+
+              for entry in sorted(
+                  current.iterdir(),
+                  key=lambda p: (not p.is_dir(), p.name.lower())
+              ):
+
+                  if should_ignore(entry):
+                      continue
+
+                  relative = (
+                      f"{rel_path}/{entry.name}"
+                      if rel_path else entry.name
+                  )
+
+                  relative = relative.replace("\\", "/")
+
+                  stat = entry.stat()
+
+                  if entry.is_dir():
+
+                      search_index.append({
+                          "name": entry.name,
+                          "path": relative,
+                          "type": "folder",
+                          "modified": stat.st_mtime
+                      })
+
+                      scan_directory(relative)
+
+                  elif entry.is_file():
+
+                      ext, category = get_file_icon(entry.name)
+
+                      item = {
+                          "name": entry.name,
+                          "path": relative,
+                          "type": "file",
+                          "extension": Path(entry.name).suffix.lower(),
+                          "category": category,
+                          "size": stat.st_size,
+                          "modified": stat.st_mtime
+                      }
+
+                      search_index.append(item)
+                      all_files.append(item)
+
+          scan_directory()
+
+          # Newest files first
+          recent_files = sorted(
+              all_files,
+              key=lambda item: item["modified"],
+              reverse=True
+          )[:6]
+
+          # --------------------------------------------------
+          # WRITE GLOBAL SEARCH INDEX
+          # --------------------------------------------------
+
+          with open(
+              OUTPUT / "search-index.json",
+              "w",
+              encoding="utf-8"
+          ) as f:
+              json.dump(search_index, f, ensure_ascii=False)
+
+          # --------------------------------------------------
+          # SHARED CSS
+          # --------------------------------------------------
+
+          css = r"""
+          @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&display=swap');
+
+          :root {
+              --navy: #081B2E;
+              --navy-light: #102B43;
+              --teal: #167D8D;
+              --teal-dark: #106474;
+              --gold: #D6A64F;
+              --bg: #F4F6F9;
+              --white: #FFFFFF;
+              --text: #243447;
+              --muted: #758397;
+              --border: #E6EAF0;
+              --shadow: 0 5px 20px rgba(8,27,46,.045);
+              --radius: 13px;
+          }
+
+          * {
+              box-sizing: border-box;
+          }
+
+          body {
+              margin: 0;
+              background: var(--bg);
+              color: var(--text);
+              font-family: 'Inter', sans-serif;
+              font-size: 14px;
+              line-height: 1.6;
+          }
+
+          a {
+              color: inherit;
+              text-decoration: none;
+          }
+
+          button, input {
+              font: inherit;
+          }
+
+          .hero {
+              background:
+                  radial-gradient(circle at 85% 20%, rgba(22,125,141,.25), transparent 30%),
+                  linear-gradient(125deg, var(--navy), var(--navy-light));
+              color: white;
+              padding: 25px max(5%, calc((100% - 1180px)/2)) 65px;
+          }
+
+          .topbar {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 20px;
+              max-width: 1180px;
+              margin: auto;
+          }
+
+          .brand {
+              display: flex;
+              align-items: center;
+              gap: 12px;
+          }
+
+          .brand-mark {
+              display: grid;
+              place-items: center;
+              width: 43px;
+              height: 43px;
+              background: white;
+              color: var(--navy);
+              border-radius: 11px;
+              font-family: 'Manrope', sans-serif;
+              font-size: 24px;
+              font-weight: 800;
+          }
+
+          .brand-name {
+              font-size: 13px;
+              font-weight: 800;
+              letter-spacing: 1.5px;
+          }
+
+          .brand-sub {
+              color: #B7C7D6;
+              font-size: 10px;
+              letter-spacing: 2px;
+          }
+
+          .public-label {
+              color: #D9E8ED;
+              border: 1px solid rgba(255,255,255,.2);
+              border-radius: 30px;
+              padding: 6px 12px;
+              font-size: 10px;
+              letter-spacing: 1px;
+          }
+
+          .hero-content {
+              max-width: 1180px;
+              margin: 55px auto 0;
+          }
+
+          .eyebrow {
+              color: var(--gold);
+              font-size: 11px;
+              font-weight: 700;
+              letter-spacing: 2px;
+              text-transform: uppercase;
+          }
+
+          .hero h1 {
+              font-family: 'Manrope', sans-serif;
+              font-size: clamp(30px, 5vw, 48px);
+              line-height: 1.2;
+              letter-spacing: -1.5px;
+              margin: 12px 0;
+              max-width: 720px;
+          }
+
+          .hero-description {
+              color: #C6D3DF;
+              font-size: 15px;
+              max-width: 620px;
+              line-height: 1.8;
+          }
+
+          .search-wrap {
+              position: relative;
+              max-width: 700px;
+              margin-top: 30px;
+              z-index: 10;
+          }
+
+          .search-box {
+              display: flex;
+              align-items: center;
+              gap: 12px;
+              background: white;
+              border-radius: 10px;
+              padding: 5px 16px;
+              box-shadow: 0 10px 30px rgba(0,0,0,.15);
+          }
+
+          .search-box svg {
+              color: var(--muted);
+              flex-shrink: 0;
+          }
+
+          .search-box input {
+              width: 100%;
+              border: 0;
+              outline: none;
+              padding: 13px 0;
+              color: var(--text);
+              background: transparent;
+              font-size: 14px;
+          }
+
+          .search-results {
+              display: none;
+              position: absolute;
+              top: calc(100% + 8px);
+              left: 0;
+              right: 0;
+              background: white;
+              border: 1px solid var(--border);
+              border-radius: 11px;
+              box-shadow: 0 15px 40px rgba(0,0,0,.15);
+              max-height: 370px;
+              overflow-y: auto;
+              color: var(--text);
+          }
+
+          .search-results.visible {
+              display: block;
+          }
+
+          .search-result {
+              display: flex;
+              align-items: center;
+              gap: 12px;
+              padding: 12px 16px;
+              border-bottom: 1px solid var(--border);
+              cursor: pointer;
+          }
+
+          .search-result:hover {
+              background: #F3F8FA;
+          }
+
+          .result-info {
+              min-width: 0;
+              flex: 1;
+          }
+
+          .result-name {
+              font-weight: 600;
+              overflow-wrap: anywhere;
+          }
+
+          .result-path {
+              color: var(--muted);
+              font-size: 11px;
+              overflow-wrap: anywhere;
+          }
+
+          .no-results {
+              padding: 20px;
+              color: var(--muted);
+              text-align: center;
+          }
+
+          .container {
+              max-width: 1180px;
+              margin: -25px auto 0;
+              padding: 0 24px 50px;
+              position: relative;
+          }
+
+          .content-card {
+              background: white;
+              border: 1px solid var(--border);
+              border-radius: var(--radius);
+              padding: 27px;
+              box-shadow: var(--shadow);
+          }
+
+          .breadcrumbs {
+              display: flex;
+              flex-wrap: wrap;
+              align-items: center;
+              gap: 8px;
+              margin-bottom: 26px;
+              font-size: 12px;
+              color: var(--muted);
+          }
+
+          .breadcrumbs a:hover {
+              color: var(--teal);
+          }
+
+          .crumb-current {
+              color: var(--navy);
+              font-weight: 700;
+          }
+
+          .section-heading {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 15px;
+              margin: 0 0 17px;
+          }
+
+          .section-heading h2 {
+              font-family: 'Manrope', sans-serif;
+              font-size: 19px;
+              color: var(--navy);
+              margin: 0;
+          }
+
+          .section-subtitle {
+              color: var(--muted);
+              font-size: 12px;
+              margin-top: 3px;
+          }
+
+          .section-count {
+              color: var(--muted);
+              font-size: 11px;
+          }
+
+          .folder-grid {
+              display: grid;
+              grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+              gap: 14px;
+          }
+
+          .folder-card {
+              display: flex;
+              align-items: flex-start;
+              gap: 14px;
+              padding: 18px;
+              background: white;
+              border: 1px solid var(--border);
+              border-radius: 11px;
+              transition: .2s ease;
+              min-width: 0;
+          }
+
+          .folder-card:hover {
+              border-color: #A7CBD0;
+              transform: translateY(-3px);
+              box-shadow: 0 8px 22px rgba(8,27,46,.07);
+          }
+
+          .folder-icon {
+              width: 43px;
+              height: 43px;
+              display: grid;
+              place-items: center;
+              flex-shrink: 0;
+              border-radius: 10px;
+              background: #FFF7E8;
+              color: #B8882E;
+          }
+
+          .folder-icon svg {
+              width: 23px;
+              height: 23px;
+          }
+
+          .folder-info {
+              min-width: 0;
+          }
+
+          .folder-name {
+              color: var(--navy);
+              font-weight: 700;
+              font-size: 13px;
+              overflow-wrap: anywhere;
+          }
+
+          .folder-meta {
+              color: var(--muted);
+              font-size: 11px;
+              margin-top: 5px;
+          }
+
+          .file-list {
+              display: flex;
+              flex-direction: column;
+              border: 1px solid var(--border);
+              border-radius: 10px;
+              overflow: hidden;
+          }
+
+          .file-row {
+              display: flex;
+              align-items: center;
+              gap: 13px;
+              padding: 13px 15px;
+              border-bottom: 1px solid var(--border);
+              min-width: 0;
+          }
+
+          .file-row:last-child {
+              border-bottom: 0;
+          }
+
+          .file-row:hover {
+              background: #FAFBFC;
+          }
+
+          .file-icon {
+              width: 38px;
+              height: 38px;
+              flex-shrink: 0;
+              display: grid;
+              place-items: center;
+              border-radius: 8px;
+              background: #F0F3F6;
+              color: #64748B;
+              font-size: 9px;
+              font-weight: 800;
+              letter-spacing: .3px;
+          }
+
+          .file-icon.pdf {
+              background: #FFF0F0;
+              color: #D14D4D;
+          }
+
+          .file-icon.excel {
+              background: #EAF6EF;
+              color: #238052;
+          }
+
+          .file-icon.word {
+              background: #EDF3FF;
+              color: #3567BA;
+          }
+
+          .file-icon.powerpoint {
+              background: #FFF2EA;
+              color: #D16B35;
+          }
+
+          .file-icon.code {
+              background: #F0EDFF;
+              color: #7158B5;
+          }
+
+          .file-info {
+              flex: 1;
+              min-width: 0;
+          }
+
+          .file-name {
+              font-size: 12px;
+              font-weight: 600;
+              color: var(--navy);
+              overflow-wrap: anywhere;
+          }
+
+          .file-meta {
+              color: var(--muted);
+              font-size: 10px;
+              margin-top: 3px;
+          }
+
+          .file-actions {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              flex-shrink: 0;
+          }
+
+          .action-btn {
+              border: 1px solid var(--border);
+              border-radius: 7px;
+              padding: 7px 10px;
+              background: white;
+              color: var(--teal-dark);
+              font-size: 11px;
+              font-weight: 600;
+              cursor: pointer;
+          }
+
+          .action-btn:hover {
+              background: #EDF7F8;
+              border-color: #B7D6DA;
+          }
+
+          .download-btn {
+              color: white;
+              background: var(--teal);
+              border-color: var(--teal);
+          }
+
+          .download-btn:hover {
+              background: var(--teal-dark);
+              color: white;
+          }
+
+          .empty-state {
+              text-align: center;
+              padding: 35px 15px;
+              color: var(--muted);
+              border: 1px dashed var(--border);
+              border-radius: 10px;
+              font-size: 12px;
+          }
+
+          .empty-state strong {
+              display: block;
+              color: var(--navy);
+              margin-bottom: 5px;
+              font-size: 14px;
+          }
+
+          .section {
+              margin-top: 32px;
+          }
+
+          .recent-grid {
+              display: grid;
+              grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+              gap: 12px;
+          }
+
+          .recent-card {
+              display: flex;
+              align-items: center;
+              gap: 12px;
+              padding: 13px;
+              background: white;
+              border: 1px solid var(--border);
+              border-radius: 9px;
+              min-width: 0;
+          }
+
+          .recent-card:hover {
+              border-color: #A7CBD0;
+          }
+
+          .footer {
+              text-align: center;
+              padding: 28px 15px;
+              color: var(--muted);
+              font-size: 11px;
+          }
+
+          .footer strong {
+              display: block;
+              color: var(--navy);
+              letter-spacing: 1.5px;
+              margin-bottom: 5px;
+          }
+
+          .modal {
+              display: none;
+              position: fixed;
+              inset: 0;
+              z-index: 100;
+              background: rgba(5,18,31,.75);
+              padding: 3vh 3vw;
+              align-items: center;
+              justify-content: center;
+          }
+
+          .modal.open {
+              display: flex;
+          }
+
+          .modal-content {
+              background: white;
+              width: min(1050px, 100%);
+              height: min(90vh, 850px);
+              border-radius: 12px;
+              overflow: hidden;
+              display: flex;
+              flex-direction: column;
+          }
+
+          .modal-header {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 15px;
+              padding: 13px 18px;
+              border-bottom: 1px solid var(--border);
+          }
+
+          .modal-title {
+              font-size: 13px;
+              font-weight: 700;
+              color: var(--navy);
+              overflow-wrap: anywhere;
+          }
+
+          .modal-close {
+              background: #F0F3F6;
+              border: 0;
+              width: 32px;
+              height: 32px;
+              border-radius: 7px;
+              cursor: pointer;
+              font-size: 19px;
+              color: var(--navy);
+          }
+
+          .modal-body {
+              flex: 1;
+              min-height: 0;
+              overflow: auto;
+              background: #E9EDF2;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+          }
+
+          .modal-body iframe {
+              width: 100%;
+              height: 100%;
+              border: 0;
+              background: white;
+          }
+
+          .modal-body img {
+              max-width: 100%;
+              max-height: 100%;
+              object-fit: contain;
+          }
+
+          .modal-body pre {
+              width: 100%;
+              height: 100%;
+              margin: 0;
+              padding: 25px;
+              background: white;
+              color: var(--text);
+              font-size: 12px;
+              overflow: auto;
+              white-space: pre-wrap;
+              overflow-wrap: anywhere;
+          }
+
+          .preview-message {
+              text-align: center;
+              padding: 30px;
+              color: var(--muted);
+          }
+
+          .modal-footer {
+              display: flex;
+              justify-content: flex-end;
+              padding: 12px 18px;
+              border-top: 1px solid var(--border);
+          }
+
+          @media(max-width: 650px) {
+              .hero {
+                  padding: 20px 20px 55px;
+              }
+
+              .hero-content {
+                  margin-top: 40px;
+              }
+
+              .hero h1 {
+                  font-size: 31px;
+              }
+
+              .container {
+                  padding: 0 13px 35px;
+              }
+
+              .content-card {
+                  padding: 18px 14px;
+              }
+
+              .folder-grid {
+                  grid-template-columns: 1fr;
+              }
+
+              .folder-card {
+                  padding: 14px;
+              }
+
+              .file-row {
+                  padding: 12px 9px;
+                  gap: 9px;
+              }
+
+              .file-actions {
+                  gap: 5px;
+              }
+
+              .action-btn {
+                  padding: 7px;
+                  font-size: 10px;
+              }
+
+              .file-icon {
+                  width: 33px;
+                  height: 33px;
+              }
+
+              .public-label {
+                  display: none;
+              }
+
+              .recent-grid {
+                  grid-template-columns: 1fr;
+              }
+
+              .section-heading h2 {
+                  font-size: 17px;
+              }
+          }
+          """
+
+          with open(OUTPUT / "assets" / "style.css", "w", encoding="utf-8") as f:
+              f.write(css)
+
+          # --------------------------------------------------
+          # SHARED JAVASCRIPT
+          # --------------------------------------------------
+
+          js = r"""
+          (() => {
+              const searchInput = document.getElementById("global-search");
+              const searchResults = document.getElementById("search-results");
+              const rootPrefix = document.body.dataset.rootPrefix;
+
+              const encodePath = path =>
+                  path.split("/").map(encodeURIComponent).join("/");
+
+              let searchIndex = [];
+              let indexLoaded = false;
+
+              const searchIndexUrl = rootPrefix + "search-index.json";
+
+              fetch(searchIndexUrl)
+                  .then(response => {
+                      if (!response.ok) throw new Error("Search index unavailable");
+                      return response.json();
+                  })
+                  .then(data => {
+                      searchIndex = data;
+                      indexLoaded = true;
+                  })
+                  .catch(error => {
+                      console.error("Could not load search index:", error);
+                  });
+
+              function iconMarkup(item) {
+                  if (item.type === "folder") {
+                      return '<div class="folder-icon">📁</div>';
+                  }
+
+                  const ext = (item.extension || "").replace(".", "").toUpperCase();
+                  const category = item.category || "default";
+
+                  return `<div class="file-icon ${category}">${ext || "FILE"}</div>`;
+              }
+
+              function renderSearchResults(query) {
+                  const q = query.trim().toLowerCase();
+
+                  if (!q) {
+                      searchResults.classList.remove("visible");
+                      searchResults.innerHTML = "";
+                      return;
+                  }
+
+                  if (!indexLoaded) {
+                      searchResults.innerHTML =
+                          '<div class="no-results">Loading resource index...</div>';
+                      searchResults.classList.add("visible");
+                      return;
+                  }
+
+                  const matches = searchIndex
+                      .filter(item =>
+                          item.name.toLowerCase().includes(q) ||
+                          item.path.toLowerCase().includes(q)
+                      )
+                      .slice(0, 30);
+
+                  if (!matches.length) {
+                      searchResults.innerHTML =
+                          '<div class="no-results">No matching resources found.</div>';
+                  } else {
+                      searchResults.innerHTML = matches.map(item => {
+                          const href = rootPrefix + encodePath(item.path) +
+                              (item.type === "folder" ? "/" : "");
+
+                          const typeLabel = item.type === "folder"
+                              ? "Folder"
+                              : (item.extension || "File").replace(".", "").toUpperCase();
+
+                          return `
+                              <a class="search-result" href="${href}">
+                                  ${iconMarkup(item)}
+                                  <div class="result-info">
+                                      <div class="result-name">${escapeHTML(item.name)}</div>
+                                      <div class="result-path">${escapeHTML(item.path)} · ${typeLabel}</div>
+                                  </div>
+                              </a>
+                          `;
+                      }).join("");
+                  }
+
+                  searchResults.classList.add("visible");
+              }
+
+              function escapeHTML(value) {
+                  return String(value).replace(/[&<>"']/g, char => ({
+                      "&": "&amp;",
+                      "<": "&lt;",
+                      ">": "&gt;",
+                      '"': "&quot;",
+                      "'": "&#039;"
+                  })[char]);
+              }
+
+              if (searchInput) {
+                  searchInput.addEventListener("input", () => {
+                      renderSearchResults(searchInput.value);
+                  });
+
+                  searchInput.addEventListener("keydown", event => {
+                      if (event.key === "Escape") {
+                          searchResults.classList.remove("visible");
+                          searchInput.blur();
+                      }
+                  });
+
+                  document.addEventListener("click", event => {
+                      if (!event.target.closest(".search-wrap")) {
+                          searchResults.classList.remove("visible");
+                      }
+                  });
+              }
+
+              // Document preview modal
+
+              const modal = document.getElementById("preview-modal");
+              const modalBody = document.getElementById("modal-body");
+              const modalTitle = document.getElementById("modal-title");
+              const closeButton = document.getElementById("modal-close");
+              const downloadLink = document.getElementById("modal-download");
+
+              function closeModal() {
+                  modal.classList.remove("open");
+                  modalBody.innerHTML = "";
+              }
+
+              closeButton.addEventListener("click", closeModal);
+
+              modal.addEventListener("click", event => {
+                  if (event.target === modal) closeModal();
+              });
+
+              document.addEventListener("keydown", event => {
+                  if (event.key === "Escape") closeModal();
+              });
+
+              document.querySelectorAll("[data-preview-path]").forEach(button => {
+                  button.addEventListener("click", async () => {
+                      const path = button.dataset.previewPath;
+                      const name = button.dataset.previewName;
+                      const ext = path.split(".").pop().toLowerCase();
+                      const url = rootPrefix + encodePath(path);
+
+                      modalTitle.textContent = name;
+                      modalBody.innerHTML = "";
+                      downloadLink.href = url;
+                      downloadLink.download = name;
+
+                      modal.classList.add("open");
+
+                      const imageTypes = [
+                          "png", "jpg", "jpeg", "gif", "webp", "svg"
+                      ];
+
+                      const textTypes = [
+                          "txt", "md", "csv", "json", "py", "js", "css",
+                          "xml", "yaml", "yml", "ipynb"
+                      ];
+
+                      if (ext === "pdf") {
+                          const iframe = document.createElement("iframe");
+                          iframe.src = url;
+                          iframe.title = name;
+                          modalBody.appendChild(iframe);
+
+                      } else if (imageTypes.includes(ext)) {
+                          const img = document.createElement("img");
+                          img.src = url;
+                          img.alt = name;
+                          modalBody.appendChild(img);
+
+                      } else if (textTypes.includes(ext)) {
+                          const pre = document.createElement("pre");
+                          pre.textContent = "Loading preview...";
+                          modalBody.appendChild(pre);
+
+                          try {
+                              const response = await fetch(url);
+                              if (!response.ok) throw new Error("Could not load file");
+                              const content = await response.text();
+                              pre.textContent = content.slice(0, 500000);
+                          } catch (error) {
+                              pre.textContent =
+                                  "Preview could not be loaded. Please download the file instead.";
+                          }
+
+                      } else {
+                          modalBody.innerHTML =
+                              '<div class="preview-message">' +
+                              '<h3>Preview not available</h3>' +
+                              '<p>This file type is supported for direct download.</p>' +
+                              '</div>';
+                      }
+                  });
+              });
+          })();
+          """
+
+          with open(OUTPUT / "assets" / "app.js", "w", encoding="utf-8") as f:
+              f.write(js)
+
+          # --------------------------------------------------
+          # HTML PAGE TEMPLATE
+          # --------------------------------------------------
+
+          template = r"""<!DOCTYPE html>
           <html lang="en">
           <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>{html.escape(title)}</title>
-            <style>
-              body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1f2328; }}
-              h1 {{ border-bottom: 1px solid #d0d7de; padding-bottom: 10px; }}
-              ul {{ list-style: none; padding: 0; }}
-              li {{ padding: 8px 12px; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 8px; background: #f6f8fa; }}
-              a {{ text-decoration: none; color: #0969da; font-weight: 500; }}
-              a:hover {{ text-decoration: underline; }}
-              .note {{ color: #656d76; font-size: 0.9rem; }}
-            </style>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <meta name="theme-color" content="#081B2E">
+              <meta name="description" content="Blossom Academy Resource Centre. Explore learning materials, projects, datasets and conference resources.">
+              <title>__TITLE__ | Blossom Academy</title>
+              <link rel="stylesheet" href="__ROOT_PREFIX__assets/style.css">
           </head>
-          <body>
-            <h1>{html.escape(title)}</h1>
-            <p class="note">Click any folder to explore or click any file to download directly.</p>
-            <ul>
-              {parent_link}
-              {dir_items}
-              {file_items}
-            </ul>
+
+          <body data-root-prefix="__ROOT_PREFIX__">
+
+              <header class="hero">
+
+                  <nav class="topbar">
+                      <a class="brand" href="__ROOT_PREFIX__">
+                          <div class="brand-mark">B</div>
+                          <div>
+                              <div class="brand-name">BLOSSOM ACADEMY</div>
+                              <div class="brand-sub">RESOURCE CENTRE</div>
+                          </div>
+                      </a>
+
+                      <div class="public-label">KNOWLEDGE RESOURCE PORTAL</div>
+                  </nav>
+
+                  <div class="hero-content">
+                      <div class="eyebrow">Explore · Learn · Create</div>
+
+                      <h1>Knowledge. Projects. Possibilities.</h1>
+
+                      <p class="hero-description">
+                          A central collection of conference materials,
+                          student projects, datasets and learning resources
+                          from Blossom Academy.
+                      </p>
+
+                      <div class="search-wrap">
+                          <div class="search-box">
+                              <svg width="20" height="20" viewBox="0 0 24 24"
+                                  fill="none" stroke="currentColor"
+                                  stroke-width="2" stroke-linecap="round">
+                                  <circle cx="11" cy="11" r="8"></circle>
+                                  <path d="m21 21-4.35-4.35"></path>
+                              </svg>
+
+                              <input
+                                  type="search"
+                                  id="global-search"
+                                  placeholder="Search files, folders and resources..."
+                                  autocomplete="off"
+                              >
+                          </div>
+
+                          <div id="search-results" class="search-results"></div>
+                      </div>
+                  </div>
+              </header>
+
+              <main class="container">
+
+                  <section class="content-card">
+
+                      <nav class="breadcrumbs">
+                          __BREADCRUMBS__
+                      </nav>
+
+                      <div class="section-heading">
+                          <div>
+                              <h2>__SECTION_TITLE__</h2>
+                              <div class="section-subtitle">
+                                  Browse the available collections and documents.
+                              </div>
+                          </div>
+                          <div class="section-count">__ITEM_COUNT__</div>
+                      </div>
+
+                      __FOLDERS__
+
+                      __FILES__
+
+                      __EMPTY__
+
+                  </section>
+
+                  __RECENT__
+
+              </main>
+
+              <footer class="footer">
+                  <strong>BLOSSOM ACADEMY</strong>
+                  Knowledge. Projects. Possibilities.
+                  <div style="margin-top:7px">
+                      Resource Centre · Public Learning Resources
+                  </div>
+              </footer>
+
+              <div class="modal" id="preview-modal">
+                  <div class="modal-content">
+                      <div class="modal-header">
+                          <div class="modal-title" id="modal-title">Document Preview</div>
+                          <button class="modal-close" id="modal-close"
+                              aria-label="Close preview">&times;</button>
+                      </div>
+
+                      <div class="modal-body" id="modal-body"></div>
+
+                      <div class="modal-footer">
+                          <a class="action-btn download-btn"
+                              id="modal-download" href="#" download>
+                              Download document
+                          </a>
+                      </div>
+                  </div>
+              </div>
+
+              <script src="__ROOT_PREFIX__assets/app.js"></script>
           </body>
           </html>"""
 
-              with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as out:
-                  out.write(page)
+          # --------------------------------------------------
+          # HTML COMPONENTS
+          # --------------------------------------------------
+
+          def make_breadcrumbs(rel_path):
+              parts = rel_path.split("/") if rel_path else []
+
+              depth = len(parts)
+              root_prefix = "../" * depth
+
+              crumbs = [
+                  f'<a href="{root_prefix}">Home</a>'
+              ]
+
+              for i, part in enumerate(parts):
+                  crumbs.append('<span>›</span>')
+
+                  if i == len(parts) - 1:
+                      crumbs.append(
+                          f'<span class="crumb-current">{safe_name(part)}</span>'
+                      )
+                  else:
+                      parent = "/".join(parts[:i + 1])
+                      crumbs.append(
+                          f'<a href="{root_prefix}{url_path(parent)}/">{safe_name(part)}</a>'
+                      )
+
+              return " ".join(crumbs)
+
+          def make_folder_cards(dirs):
+              if not dirs:
+                  return ""
+
+              cards = []
 
               for d in dirs:
-                  child_rel = os.path.join(rel_path, d) if rel_path else d
+                  path = url_path(d.name) + "/"
+
+                  try:
+                      children = [
+                          item for item in d.iterdir()
+                          if not should_ignore(item)
+                      ]
+                      count = len(children)
+                  except OSError:
+                      count = 0
+
+                  label = "item" if count == 1 else "items"
+
+                  cards.append(f"""
+                      <a class="folder-card" href="{path}">
+                          <div class="folder-icon">
+                              <svg viewBox="0 0 24 24" fill="none"
+                                  stroke="currentColor" stroke-width="1.8"
+                                  stroke-linecap="round" stroke-linejoin="round">
+                                  <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9
+                                      a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>
+                              </svg>
+                          </div>
+                          <div class="folder-info">
+                              <div class="folder-name">{safe_name(d.name)}</div>
+                              <div class="folder-meta">{count} {label} · Open collection →</div>
+                          </div>
+                      </a>
+                  """)
+
+              return f"""
+                  <div class="folder-grid">
+                      {''.join(cards)}
+                  </div>
+              """
+
+          def make_file_rows(files, rel_path, root_prefix):
+              if not files:
+                  return ""
+
+              rows = []
+
+              for f in files:
+                  relative = (
+                      f"{rel_path}/{f.name}"
+                      if rel_path else f.name
+                  )
+
+                  relative = relative.replace("\\", "/")
+
+                  size = format_size(f.stat().st_size)
+                  ext, category = get_file_icon(f.name)
+
+                  href = root_prefix + url_path(relative)
+
+                  preview_button = f"""
+                      <button class="action-btn"
+                          data-preview-path="{safe_name(relative)}"
+                          data-preview-name="{safe_name(f.name)}">
+                          Preview
+                      </button>
+                  """
+
+                  rows.append(f"""
+                      <div class="file-row">
+                          <div class="file-icon {category}">{ext}</div>
+
+                          <div class="file-info">
+                              <div class="file-name">{safe_name(f.name)}</div>
+                              <div class="file-meta">{size} · {ext}</div>
+                          </div>
+
+                          <div class="file-actions">
+                              {preview_button}
+                              <a class="action-btn download-btn"
+                                  href="{href}" download>
+                                  Download
+                              </a>
+                          </div>
+                      </div>
+                  """)
+
+              return f"""
+                  <div class="section">
+                      <div class="section-heading">
+                          <div>
+                              <h2>Documents and Files</h2>
+                              <div class="section-subtitle">
+                                  Access and download available resources.
+                              </div>
+                          </div>
+                      </div>
+
+                      <div class="file-list">
+                          {''.join(rows)}
+                      </div>
+                  </div>
+              """
+
+          def make_recent_files(files):
+              if not files:
+                  return ""
+
+              cards = []
+
+              for item in files:
+                  href = url_path(item["path"])
+                  ext, category = get_file_icon(item["name"])
+
+                  modified = datetime.fromtimestamp(
+                      item["modified"], timezone.utc
+                  ).strftime("%d %b %Y")
+
+                  cards.append(f"""
+                      <a class="recent-card" href="{href}">
+                          <div class="file-icon {category}">{ext}</div>
+                          <div class="file-info">
+                              <div class="file-name">{safe_name(item["name"])}</div>
+                              <div class="file-meta">
+                                  {format_size(item["size"])} · {modified}
+                              </div>
+                          </div>
+                      </a>
+                  """)
+
+              return f"""
+                  <section class="section">
+                      <div class="section-heading">
+                          <div>
+                              <h2>Recently Added Resources</h2>
+                              <div class="section-subtitle">
+                                  The latest files added to the repository.
+                              </div>
+                          </div>
+                      </div>
+
+                      <div class="recent-grid">
+                          {''.join(cards)}
+                      </div>
+                  </section>
+              """
+
+          # --------------------------------------------------
+          # GENERATE DIRECTORY PAGES
+          # --------------------------------------------------
+
+          def build_index(rel_path=""):
+
+              src_dir = SOURCE / rel_path if rel_path else SOURCE
+              out_dir = OUTPUT / rel_path if rel_path else OUTPUT
+
+              out_dir.mkdir(parents=True, exist_ok=True)
+
+              entries = [
+                  entry for entry in src_dir.iterdir()
+                  if not should_ignore(entry)
+              ]
+
+              dirs = sorted(
+                  [e for e in entries if e.is_dir()],
+                  key=lambda x: x.name.lower()
+              )
+
+              files = sorted(
+                  [e for e in entries if e.is_file()],
+                  key=lambda x: x.name.lower()
+              )
+
+              # Copy files into the website directory
+              for f in files:
+                  shutil.copy2(f, out_dir / f.name)
+
+              depth = len(Path(rel_path).parts) if rel_path else 0
+              root_prefix = "../" * depth
+
+              title = (
+                  f"{BRAND} - {rel_path}"
+                  if rel_path else f"{BRAND} - {PORTAL_NAME}"
+              )
+
+              folders_html = make_folder_cards(dirs)
+
+              files_html = make_file_rows(
+                  files,
+                  rel_path,
+                  root_prefix
+              )
+
+              if not dirs and not files:
+                  empty_html = """
+                      <div class="empty-state">
+                          <strong>This folder is currently empty.</strong>
+                          New resources will appear here when added.
+                      </div>
+                  """
+              else:
+                  empty_html = ""
+
+              if dirs and files:
+                  count_text = f"{len(dirs)} folders · {len(files)} files"
+              elif dirs:
+                  count_text = f"{len(dirs)} folders"
+              else:
+                  count_text = f"{len(files)} files"
+
+              recent_html = (
+                  make_recent_files(recent_files)
+                  if not rel_path else ""
+              )
+
+              page = template
+
+              replacements = {
+                  "__TITLE__": safe_name(title),
+                  "__ROOT_PREFIX__": root_prefix,
+                  "__BREADCRUMBS__": make_breadcrumbs(rel_path),
+                  "__SECTION_TITLE__": (
+                      "Explore Resources" if not rel_path
+                      else safe_name(Path(rel_path).name)
+                  ),
+                  "__ITEM_COUNT__": count_text,
+                  "__FOLDERS__": folders_html,
+                  "__FILES__": files_html,
+                  "__EMPTY__": empty_html,
+                  "__RECENT__": recent_html
+              }
+
+              for key, value in replacements.items():
+                  page = page.replace(key, value)
+
+              with open(
+                  out_dir / "index.html",
+                  "w",
+                  encoding="utf-8"
+              ) as f:
+                  f.write(page)
+
+              # Recursively create pages for subdirectories
+              for d in dirs:
+                  child_rel = (
+                      f"{rel_path}/{d.name}"
+                      if rel_path else d.name
+                  )
+
                   build_index(child_rel)
 
-          build_index('')
-          EOF
+          build_index()
 
-      - name: Upload artifact
+          print("Blossom Academy Resource Portal generated successfully.")
+          print(f"Indexed {len(search_index)} resources.")
+          print(f"Generated {len(list(OUTPUT.rglob('index.html')))} directory pages.")
+
+          PYTHON
+
+      - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: '_site'
+          path: _site
 
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
     runs-on: ubuntu-latest
     needs: build
+
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
