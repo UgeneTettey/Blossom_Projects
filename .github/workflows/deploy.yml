@@ -1,0 +1,108 @@
+name: Build and Deploy Directory Portal
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate clickable directory index pages
+        run: |
+          mkdir -p _site
+          python3 - << 'EOF'
+          import os, html, shutil
+
+          IGNORE = {'.git', '.github', '_site', '.gitignore', 'README.md'}
+
+          def build_index(rel_path):
+              src_dir = os.path.join('.', rel_path) if rel_path else '.'
+              out_dir = os.path.join('_site', rel_path) if rel_path else '_site'
+              os.makedirs(out_dir, exist_ok=True)
+
+              entries = sorted(os.listdir(src_dir))
+              dirs = [e for e in entries if e not in IGNORE and os.path.isdir(os.path.join(src_dir, e))]
+              files = [e for e in entries if e not in IGNORE and os.path.isfile(os.path.join(src_dir, e))]
+
+              for f in files:
+                  shutil.copy2(os.path.join(src_dir, f), os.path.join(out_dir, f))
+
+              title = f"Blossom Projects — /{rel_path}" if rel_path else "Blossom Academy — Conference & Project Materials"
+              parent_link = '<li><a href="../">⬅️ Back to parent folder</a></li>' if rel_path else ''
+
+              dir_items = "\n".join(
+                  f'<li>📁 <a href="{html.escape(d)}/">{html.escape(d)}/</a></li>'
+                  for d in dirs
+              )
+              file_items = "\n".join(
+                  f'<li>📄 <a href="{html.escape(f)}" download>{html.escape(f)}</a></li>'
+                  for f in files
+              )
+
+              page = f"""<!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>{html.escape(title)}</title>
+            <style>
+              body {{ font-family: system-ui, -apple-system, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1f2328; }}
+              h1 {{ border-bottom: 1px solid #d0d7de; padding-bottom: 10px; }}
+              ul {{ list-style: none; padding: 0; }}
+              li {{ padding: 8px 12px; border: 1px solid #d0d7de; border-radius: 6px; margin-bottom: 8px; background: #f6f8fa; }}
+              a {{ text-decoration: none; color: #0969da; font-weight: 500; }}
+              a:hover {{ text-decoration: underline; }}
+              .note {{ color: #656d76; font-size: 0.9rem; }}
+            </style>
+          </head>
+          <body>
+            <h1>{html.escape(title)}</h1>
+            <p class="note">Click any folder to explore or click any file to download directly.</p>
+            <ul>
+              {parent_link}
+              {dir_items}
+              {file_items}
+            </ul>
+          </body>
+          </html>"""
+
+              with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as out:
+                  out.write(page)
+
+              for d in dirs:
+                  child_rel = os.path.join(rel_path, d) if rel_path else d
+                  build_index(child_rel)
+
+          build_index('')
+          EOF
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '_site'
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
